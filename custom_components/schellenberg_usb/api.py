@@ -2044,8 +2044,21 @@ class SchellenbergUsbApi:
         *,
         device_id: str | None = None,
         source: str = "cover",
+        move_resends: int | None = None,
+        move_resend_delay: float | None = None,
     ) -> bool:
         """Open or close a blind, retrying "stick busy" until accepted.
+
+        move_resends overrides MOVE_COMMAND_EXTRA_RESENDS (const.py) and
+        move_resend_delay overrides MOVE_COMMAND_RESEND_DELAY_SECONDS, both
+        for this one call, passed through unchanged to
+        _send_move_resends_and_cleanup() below - see that parameter's own
+        paragraph there. None for either (every caller but cover.py's own
+        per-blind override) keeps today's behavior, reading the matching
+        global constant instead - this method never reads config
+        entries/subentries itself (see __init__), so a per-blind value can
+        only ever arrive this way, from a caller that does have access to
+        it.
 
         Never call this for CMD_STOP - a stop has its own, much shorter
         serialization (control_blind_stop()) rather than this method's
@@ -2278,6 +2291,8 @@ class SchellenbergUsbApi:
                             action,
                             source,
                             requested_at,
+                            move_resends,
+                            move_resend_delay,
                         ),
                         name="schellenberg-move-resend",
                     )
@@ -2332,10 +2347,19 @@ class SchellenbergUsbApi:
         action: str,
         source: str,
         requested_at: float,
+        move_resends: int | None = None,
+        move_resend_delay: float | None = None,
     ) -> None:
         """Fire a just-accepted move's MOVE_COMMAND_EXTRA_RESENDS, detached
         from control_blind_with_retry()'s own return, and retire that
         call's bookkeeping once they're done.
+
+        move_resends, when not None, overrides MOVE_COMMAND_EXTRA_RESENDS
+        for this one call's own resend count, and move_resend_delay,
+        when not None, overrides MOVE_COMMAND_RESEND_DELAY_SECONDS for its
+        own wait between resends - both are the per-blind overrides
+        control_blind_with_retry() received and passed straight through,
+        unchanged, to this, its own detached resend task.
 
         Mirrors control_blind_stop()'s own extra resend after its primary
         stop is accepted - see MOVE_COMMAND_EXTRA_RESENDS's own comment in
@@ -2432,8 +2456,16 @@ class SchellenbergUsbApi:
         that margin alone.
         """
         try:
-            for _ in range(MOVE_COMMAND_EXTRA_RESENDS):
-                await asyncio.sleep(MOVE_COMMAND_RESEND_DELAY_SECONDS)
+            resend_count = (
+                move_resends if move_resends is not None else MOVE_COMMAND_EXTRA_RESENDS
+            )
+            resend_delay = (
+                move_resend_delay
+                if move_resend_delay is not None
+                else MOVE_COMMAND_RESEND_DELAY_SECONDS
+            )
+            for _ in range(resend_count):
+                await asyncio.sleep(resend_delay)
                 if move_call_token in self._move_cancel_requested.get(device_id, ()):
                     break
                 if (
@@ -2463,8 +2495,20 @@ class SchellenbergUsbApi:
         device_id: str | None = None,
         source: str = "cover",
         acked_at_out: list[float] | None = None,
+        stop_resends: int | None = None,
+        stop_resend_delay: float | None = None,
     ) -> StopOutcome:
         """Stop a blind, served ahead of any blind's own pending move.
+
+        stop_resends overrides STOP_COMMAND_EXTRA_RESENDS (const.py) and
+        stop_resend_delay overrides STOP_COMMAND_RESEND_DELAY_SECONDS, both
+        for this one call - both the detached _send_stop_resends_and_
+        cleanup() path below and the plain-inline fallback's own loop
+        further down (reached only when device_id is None - see that
+        branch's own comment for why that never happens from a real caller
+        today). None for either (every caller but cover.py's own per-blind
+        override) keeps today's behavior, reading the matching global
+        constant instead.
 
         Returns a StopOutcome rather than a bare bool - see that class's
         own docstring for why CONFIRMED and UNCONFIRMED must never be
@@ -2661,12 +2705,23 @@ class SchellenbergUsbApi:
                             device_enum,
                             source,
                             requested_at,
+                            stop_resends,
+                            stop_resend_delay,
                         ),
                         name="schellenberg-stop-resend",
                     )
                 else:
-                    for _ in range(STOP_COMMAND_EXTRA_RESENDS):
-                        await asyncio.sleep(STOP_COMMAND_RESEND_DELAY_SECONDS)
+                    fallback_resend_delay = (
+                        stop_resend_delay
+                        if stop_resend_delay is not None
+                        else STOP_COMMAND_RESEND_DELAY_SECONDS
+                    )
+                    for _ in range(
+                        stop_resends
+                        if stop_resends is not None
+                        else STOP_COMMAND_EXTRA_RESENDS
+                    ):
+                        await asyncio.sleep(fallback_resend_delay)
                         await self.control_blind(
                             device_enum, CMD_STOP, device_id=device_id, source=source
                         )
@@ -2696,10 +2751,19 @@ class SchellenbergUsbApi:
         device_enum: str,
         source: str,
         requested_at: float,
+        stop_resends: int | None = None,
+        stop_resend_delay: float | None = None,
     ) -> None:
         """Fire a just-accepted stop's STOP_COMMAND_EXTRA_RESENDS, detached
         from control_blind_stop()'s own return, and retire that call's
         bookkeeping once they're done.
+
+        stop_resends, when not None, overrides STOP_COMMAND_EXTRA_RESENDS
+        for this one call's own resend count, and stop_resend_delay, when
+        not None, overrides STOP_COMMAND_RESEND_DELAY_SECONDS for its own
+        wait between resends - both are the per-blind overrides
+        control_blind_stop() received and passed straight through,
+        unchanged, to this, its own detached resend task.
 
         Mirrors _send_move_resends_and_cleanup()'s own split and reasoning
         exactly, for the identical problem found on the stop side instead -
@@ -2715,8 +2779,16 @@ class SchellenbergUsbApi:
         async_stop_cover()'s own already-existing call.
         """
         try:
-            for _ in range(STOP_COMMAND_EXTRA_RESENDS):
-                await asyncio.sleep(STOP_COMMAND_RESEND_DELAY_SECONDS)
+            resend_count = (
+                stop_resends if stop_resends is not None else STOP_COMMAND_EXTRA_RESENDS
+            )
+            resend_delay = (
+                stop_resend_delay
+                if stop_resend_delay is not None
+                else STOP_COMMAND_RESEND_DELAY_SECONDS
+            )
+            for _ in range(resend_count):
+                await asyncio.sleep(resend_delay)
                 if move_call_token in self._move_cancel_requested.get(device_id, ()):
                     break
                 if self._stop_confirmed_at.get(device_id.upper(), 0.0) >= requested_at:

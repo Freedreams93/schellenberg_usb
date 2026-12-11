@@ -12,7 +12,9 @@ fresh pairing turns the result into a brand-new subentry, a
 recalibration updates the existing one instead; see
 enable_subentry_creation()/disable_subentry_creation() for how each
 flow selects its own route, and async_step_calibration_complete() for
-where that split actually happens.
+where that split actually happens. Imports `probatio` (not `voluptuous`)
+for schema validation - see `__init__.py`'s own docstring and import
+comment for why.
 """
 
 from __future__ import annotations
@@ -23,7 +25,9 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
-import voluptuous as vol
+# See __init__.py's own import comment for why probatio replaces
+# voluptuous here.
+import probatio
 from homeassistant.config_entries import (
     ConfigSubentryFlow,
     SubentryFlowResult,
@@ -510,7 +514,7 @@ class CalibrationFlowHandler:
 
         return self.flow.async_show_form(
             step_id="calibration_initial_state",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
                     # A third, clearly non-answer placeholder option occupies
                     # the "list" (radio) rendering's highlighted first slot,
@@ -520,7 +524,7 @@ class CalibrationFlowHandler:
                     # placeholder (or anything other than "open"/"closed",
                     # belt and braces) is rejected above with an explicit
                     # on-screen error instead of silently defaulting.
-                    vol.Required("initial_state"): selector.SelectSelector(
+                    probatio.Required("initial_state"): selector.SelectSelector(
                         selector.SelectSelectorConfig(
                             options=["unselected", "open", "closed"],
                             mode=selector.SelectSelectorMode.LIST,
@@ -575,7 +579,7 @@ class CalibrationFlowHandler:
         if user_input is None:
             return self.flow.async_show_form(
                 step_id="calibration_open_instruction",
-                data_schema=vol.Schema({}),
+                data_schema=probatio.Schema({}),
                 description_placeholders={
                     "device_name": self._selected_device["name"],
                 },
@@ -592,7 +596,7 @@ class CalibrationFlowHandler:
             errors["base"] = "unknown"
             return self.flow.async_show_form(
                 step_id="calibration_open_instruction",
-                data_schema=vol.Schema({}),
+                data_schema=probatio.Schema({}),
                 description_placeholders={
                     "device_name": self._selected_device["name"],
                 },
@@ -623,7 +627,7 @@ class CalibrationFlowHandler:
                 errors["base"] = "calibration_start_timeout"
                 return self.flow.async_show_form(
                     step_id="calibration_open_instruction",
-                    data_schema=vol.Schema({}),
+                    data_schema=probatio.Schema({}),
                     description_placeholders={
                         "device_name": self._selected_device["name"],
                     },
@@ -644,7 +648,7 @@ class CalibrationFlowHandler:
                 errors["base"] = "calibration_timeout"
                 return self.flow.async_show_form(
                     step_id="calibration_open_instruction",
-                    data_schema=vol.Schema({}),
+                    data_schema=probatio.Schema({}),
                     description_placeholders={
                         "device_name": self._selected_device["name"],
                     },
@@ -672,7 +676,7 @@ class CalibrationFlowHandler:
             errors["base"] = "unknown"
             return self.flow.async_show_form(
                 step_id="calibration_open_instruction",
-                data_schema=vol.Schema({}),
+                data_schema=probatio.Schema({}),
                 description_placeholders={
                     "device_name": self._selected_device["name"],
                 },
@@ -701,7 +705,7 @@ class CalibrationFlowHandler:
         if user_input is None:
             return self.flow.async_show_form(
                 step_id="calibration_close_instruction",
-                data_schema=vol.Schema({}),
+                data_schema=probatio.Schema({}),
                 description_placeholders={
                     "device_name": self._selected_device["name"],
                 },
@@ -718,7 +722,7 @@ class CalibrationFlowHandler:
             errors["base"] = "unknown"
             return self.flow.async_show_form(
                 step_id="calibration_close_instruction",
-                data_schema=vol.Schema({}),
+                data_schema=probatio.Schema({}),
                 description_placeholders={
                     "device_name": self._selected_device["name"],
                 },
@@ -737,7 +741,7 @@ class CalibrationFlowHandler:
                 errors["base"] = "calibration_start_timeout"
                 return self.flow.async_show_form(
                     step_id="calibration_close_instruction",
-                    data_schema=vol.Schema({}),
+                    data_schema=probatio.Schema({}),
                     description_placeholders={
                         "device_name": self._selected_device["name"],
                     },
@@ -758,7 +762,7 @@ class CalibrationFlowHandler:
                 errors["base"] = "calibration_timeout"
                 return self.flow.async_show_form(
                     step_id="calibration_close_instruction",
-                    data_schema=vol.Schema({}),
+                    data_schema=probatio.Schema({}),
                     description_placeholders={
                         "device_name": self._selected_device["name"],
                     },
@@ -786,7 +790,7 @@ class CalibrationFlowHandler:
             errors["base"] = "unknown"
             return self.flow.async_show_form(
                 step_id="calibration_close_instruction",
-                data_schema=vol.Schema({}),
+                data_schema=probatio.Schema({}),
                 description_placeholders={
                     "device_name": self._selected_device["name"],
                 },
@@ -975,7 +979,7 @@ class CalibrationFlowHandler:
 
         return self.flow.async_show_form(
             step_id="calibration_complete",
-            data_schema=vol.Schema({}),
+            data_schema=probatio.Schema({}),
             description_placeholders={
                 "device_name": self._selected_device["name"],
                 "open_time": f"{self._open_time:.2f}",

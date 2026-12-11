@@ -37,6 +37,7 @@ from custom_components.schellenberg_usb.const import (
     CMD_STOP,
     CMD_TRANSMIT,
     CMD_UP,
+    MOVE_COMMAND_RESEND_DELAY_SECONDS,
     PAIRING_DEVICE_ENUM_START,
     SIGNAL_DEVICE_EVENT,
     SIGNAL_DEVICE_EVENT_CAPTURE,
@@ -779,6 +780,78 @@ async def test_control_blind_with_retry_sends_two_extra_resends_after_being_acce
     # three plain CMD_UP writes for the same device, since control_blind()
     # itself never waits for or reacts to a reply (see its own docstring).
     assert len(written(connected_api)) == 3
+
+
+async def test_control_blind_with_retry_honors_a_per_call_move_resends_override(
+    connected_api: SchellenbergUsbApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """move_resends overrides MOVE_COMMAND_EXTRA_RESENDS for this one call -
+    cover.py's own per-blind CONF_MOVE_RESENDS override (config_flow.py's
+    edit step), threaded through to _send_move_resends_and_cleanup(). The
+    global constant is deliberately left at its real value (2) here, only
+    the override is set to 1, so a count equal to the override rather than
+    the global proves this call's own argument is what's actually read.
+    """
+    real_sleep = asyncio.sleep
+
+    async def instant_sleep(*_args: object, **_kwargs: object) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", instant_sleep)
+
+    task = asyncio.ensure_future(
+        connected_api.control_blind_with_retry(
+            "10", CMD_UP, device_id="ABCDEF", move_resends=1
+        )
+    )
+    await _run_until(lambda: len(written(connected_api)) == 1)
+
+    connected_api._handle_message("t1")  # the primary move write is accepted
+
+    assert await asyncio.wait_for(task, timeout=1) is True
+    await connected_api.hass.async_block_till_done()
+    # The primary write plus exactly one resend - not MOVE_COMMAND_EXTRA_
+    # RESENDS' own two, which the override above must take precedence over.
+    assert len(written(connected_api)) == 2
+
+
+async def test_control_blind_with_retry_honors_a_per_call_move_resend_delay_override(
+    connected_api: SchellenbergUsbApi,
+) -> None:
+    """move_resend_delay overrides MOVE_COMMAND_RESEND_DELAY_SECONDS for
+    this one call's own resend - cover.py's own per-blind CONF_MOVE_
+    RESEND_DELAY override (config_flow.py's edit step), threaded through
+    to _send_move_resends_and_cleanup(). Uses a real, short override
+    (0.2s) with the real, unpatched MOVE_COMMAND_RESEND_DELAY_SECONDS
+    (0.9s) left alone, mirroring test_control_blind_with_retry_returns_
+    before_its_own_resends_finish's own reasoning for using wall-clock
+    time rather than an asyncio.sleep monkeypatch - an instant-sleep
+    patch could not tell "waited out the override" apart from "waited
+    out the real global constant instead".
+    """
+    task = asyncio.ensure_future(
+        connected_api.control_blind_with_retry(
+            "10", CMD_UP, device_id="ABCDEF", move_resends=1, move_resend_delay=0.2
+        )
+    )
+    await _run_until(lambda: len(written(connected_api)) == 1)
+
+    accepted_at = time.monotonic()
+    connected_api._handle_message("t1")  # the primary move write is accepted
+
+    assert await asyncio.wait_for(task, timeout=1) is True
+    # async_block_till_done(), not _run_until() (which only pumps ready
+    # callbacks, nowhere near enough real time for a genuine 0.2s timer to
+    # fire): this actually waits through the detached resend task's own
+    # real sleep, the same way other tests here wait out that same task.
+    # The elapsed bound below then proves the 0.2s override - comfortably
+    # past it, but well under the real MOVE_COMMAND_RESEND_DELAY_SECONDS
+    # this call left unpatched - actually governed the wait, not the
+    # global constant.
+    await connected_api.hass.async_block_till_done()
+    elapsed = time.monotonic() - accepted_at
+    assert len(written(connected_api)) == 2
+    assert 0.15 < elapsed < MOVE_COMMAND_RESEND_DELAY_SECONDS
 
 
 async def test_control_blind_with_retry_skips_the_resend_once_a_real_move_echo_arrives(
@@ -1698,6 +1771,66 @@ async def test_control_blind_stop_sends_two_extra_resends_after_being_accepted(
     # plain stop writes for the same device, since control_blind() itself
     # never waits for or reacts to a reply (see its own docstring).
     assert len(written(connected_api)) == 3
+
+
+async def test_control_blind_stop_honors_a_per_call_stop_resends_override(
+    connected_api: SchellenbergUsbApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """stop_resends overrides STOP_COMMAND_EXTRA_RESENDS for this one call -
+    cover.py's own per-blind CONF_STOP_RESENDS override (config_flow.py's
+    edit step), threaded through to _send_stop_resends_and_cleanup(). The
+    global constant is deliberately left at its real value (2) here; 0 is
+    also a deliberate, valid per-blind choice (resends off for this blind -
+    see config_flow.py's own invalid_resend_count validation), so this
+    doubles as coverage that 0 genuinely suppresses every resend, not just
+    some.
+    """
+    real_sleep = asyncio.sleep
+
+    async def instant_sleep(*_args: object, **_kwargs: object) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", instant_sleep)
+
+    task = asyncio.ensure_future(
+        connected_api.control_blind_stop("10", device_id="AAAAAA", stop_resends=0)
+    )
+    await _run_until(lambda: len(written(connected_api)) == 1)
+
+    connected_api._handle_message("t1")  # the primary stop is accepted
+
+    assert await asyncio.wait_for(task, timeout=1) is StopOutcome.CONFIRMED
+    await connected_api.hass.async_block_till_done()
+    # Just the primary stop - the override of 0 must suppress both of
+    # STOP_COMMAND_EXTRA_RESENDS' own resends entirely.
+    assert len(written(connected_api)) == 1
+
+
+async def test_control_blind_stop_honors_a_per_call_stop_resend_delay_override(
+    connected_api: SchellenbergUsbApi,
+) -> None:
+    """Mirrors test_control_blind_with_retry_honors_a_per_call_move_
+    resend_delay_override above, for stop_resend_delay overriding
+    STOP_COMMAND_RESEND_DELAY_SECONDS and _send_stop_resends_and_
+    cleanup() instead.
+    """
+    task = asyncio.ensure_future(
+        connected_api.control_blind_stop(
+            "10", device_id="AAAAAA", stop_resends=1, stop_resend_delay=0.2
+        )
+    )
+    await _run_until(lambda: len(written(connected_api)) == 1)
+
+    accepted_at = time.monotonic()
+    connected_api._handle_message("t1")  # the primary stop is accepted
+
+    assert await asyncio.wait_for(task, timeout=1) is StopOutcome.CONFIRMED
+    # See the move-side mirror test's own comment above for why this is
+    # async_block_till_done() rather than _run_until().
+    await connected_api.hass.async_block_till_done()
+    elapsed = time.monotonic() - accepted_at
+    assert len(written(connected_api)) == 2
+    assert 0.15 < elapsed < STOP_COMMAND_RESEND_DELAY_SECONDS
 
 
 async def test_control_blind_stop_skips_resends_once_a_real_stop_frame_arrives(

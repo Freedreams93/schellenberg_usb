@@ -43,6 +43,8 @@ from custom_components.schellenberg_usb.const import (
     CONF_INITIAL_POSITION,
     CONF_INVERT_DIRECTION,
     CONF_LAST_CALIBRATION,
+    CONF_MOVE_RESEND_DELAY,
+    CONF_MOVE_RESENDS,
     CONF_OPEN_TIME,
     CONF_OPEN_TIME_SECONDS,
     CONF_SECONDARY_STATUS_IDENTITIES,
@@ -50,14 +52,20 @@ from custom_components.schellenberg_usb.const import (
     CONF_STATUS_DEVICE_ID,
     CONF_STATUS_ENUM,
     CONF_STATUS_IDENTITY_SOURCE,
+    CONF_STOP_RESEND_DELAY,
+    CONF_STOP_RESENDS,
     DOMAIN,
     EVENT_STARTED_MOVING_DOWN,
     EVENT_STARTED_MOVING_UP,
     EVENT_STOPPED,
+    MOVE_COMMAND_EXTRA_RESENDS,
+    MOVE_COMMAND_RESEND_DELAY_SECONDS,
     SIGNAL_DEVICE_EVENT,
     STATUS_IDENTITY_SOURCE_MANUAL,
     STATUS_IDENTITY_SOURCE_REMOTE_DISCOVERY,
     STATUS_IDENTITY_SOURCE_UNKNOWN,
+    STOP_COMMAND_EXTRA_RESENDS,
+    STOP_COMMAND_RESEND_DELAY_SECONDS,
     SUBENTRY_TYPE_BLIND,
 )
 from custom_components.schellenberg_usb.runtime_translation_text import (
@@ -1161,7 +1169,7 @@ async def test_calibration_timeout_manual_choice_prefills_the_leg_already_measur
     SECONDS from the submitted user_input entirely - exactly how a real
     flow manager receives a numeric field nobody touched - and relying on
     the schema's own default to fill it in, which that field must have
-    or voluptuous would re-show this same form with a validation error
+    or probatio would re-show this same form with a validation error
     instead of proceeding.
     """
     monkeypatch.setattr(
@@ -2564,6 +2572,268 @@ async def test_edit_updates_an_existing_blind(
     updated = entry.subentries[blind.subentry_id]
     assert updated.title == "Renamed Blind"
     assert updated.data[CONF_OPEN_TIME] == 33.0
+
+
+async def test_edit_defaults_resend_counts_to_the_global_constants_when_never_set(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    """_add_existing_blind()'s fixture blind never sets CONF_MOVE_RESENDS/
+    CONF_STOP_RESENDS, so this step's own form schema must default both
+    fields to MOVE_COMMAND_EXTRA_RESENDS/STOP_COMMAND_EXTRA_RESENDS (const.py)
+    - the same per-blind-override fallback cover.py's own __init__ uses -
+    and, since this submission omits both keys entirely, probatio fills
+    those same schema defaults in during validation, persisting them as
+    this blind's own explicit values.
+    """
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    updated = entry.subentries[blind.subentry_id]
+    assert updated.data[CONF_MOVE_RESENDS] == MOVE_COMMAND_EXTRA_RESENDS
+    assert updated.data[CONF_STOP_RESENDS] == STOP_COMMAND_EXTRA_RESENDS
+
+
+async def test_edit_updates_move_and_stop_resends_for_an_existing_blind(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    """A person explicitly choosing their own per-blind resend counts -
+    including 0, a deliberate "resends off for this blind" choice (see
+    this step's own `invalid_resend_count` validation) - must have both
+    persisted exactly as submitted, independent of each other and of the
+    global MOVE_COMMAND_EXTRA_RESENDS/STOP_COMMAND_EXTRA_RESENDS constants.
+    """
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+            CONF_MOVE_RESENDS: 0,
+            CONF_STOP_RESENDS: 5,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    updated = entry.subentries[blind.subentry_id]
+    assert updated.data[CONF_MOVE_RESENDS] == 0
+    assert updated.data[CONF_STOP_RESENDS] == 5
+
+
+async def test_edit_rejects_a_negative_move_resend_count(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+            CONF_MOVE_RESENDS: -1,
+            CONF_STOP_RESENDS: 2,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_MOVE_RESENDS: "invalid_resend_count"}
+
+
+async def test_edit_rejects_a_negative_stop_resend_count(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    """Mirrors test_edit_rejects_a_negative_move_resend_count above, for
+    CONF_STOP_RESENDS instead of CONF_MOVE_RESENDS - each field's own
+    validation is independent, so only the field actually submitted
+    negative here must be rejected.
+    """
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+            CONF_MOVE_RESENDS: 2,
+            CONF_STOP_RESENDS: -3,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_STOP_RESENDS: "invalid_resend_count"}
+
+
+async def test_edit_defaults_resend_delays_to_the_global_constants_when_never_set(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    """Mirrors test_edit_defaults_resend_counts_to_the_global_constants_
+    when_never_set above, for CONF_MOVE_RESEND_DELAY/CONF_STOP_RESEND_
+    DELAY instead - this submission omits both keys entirely, so
+    probatio fills in this step's own schema defaults (MOVE_COMMAND_
+    RESEND_DELAY_SECONDS/STOP_COMMAND_RESEND_DELAY_SECONDS), persisting
+    them as this blind's own explicit values.
+    """
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    updated = entry.subentries[blind.subentry_id]
+    assert updated.data[CONF_MOVE_RESEND_DELAY] == MOVE_COMMAND_RESEND_DELAY_SECONDS
+    assert updated.data[CONF_STOP_RESEND_DELAY] == STOP_COMMAND_RESEND_DELAY_SECONDS
+
+
+async def test_edit_updates_move_and_stop_resend_delays_for_an_existing_blind(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    """A person explicitly choosing their own per-blind resend delays -
+    including 0.0, a deliberate "fire immediately, no wait" choice (see
+    this step's own `invalid_resend_delay` validation) - must have both
+    persisted exactly as submitted, independent of each other and of the
+    global MOVE_COMMAND_RESEND_DELAY_SECONDS/STOP_COMMAND_RESEND_DELAY_
+    SECONDS constants.
+    """
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+            CONF_MOVE_RESEND_DELAY: 0.0,
+            CONF_STOP_RESEND_DELAY: 1.5,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    updated = entry.subentries[blind.subentry_id]
+    assert updated.data[CONF_MOVE_RESEND_DELAY] == 0.0
+    assert updated.data[CONF_STOP_RESEND_DELAY] == 1.5
+
+
+async def test_edit_rejects_a_negative_move_resend_delay(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+            CONF_MOVE_RESEND_DELAY: -0.1,
+            CONF_STOP_RESEND_DELAY: 0.9,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_MOVE_RESEND_DELAY: "invalid_resend_delay"}
+
+
+async def test_edit_rejects_a_negative_stop_resend_delay(
+    hass: HomeAssistant, connected_api: SchellenbergUsbApi
+) -> None:
+    """Mirrors test_edit_rejects_a_negative_move_resend_delay above, for
+    CONF_STOP_RESEND_DELAY instead of CONF_MOVE_RESEND_DELAY - each
+    field's own validation is independent, so only the field actually
+    submitted negative here must be rejected.
+    """
+    entry = _build_hub_entry(hass, connected_api)
+    blind = _add_existing_blind(hass, entry)
+    result = await _start_reconfigure_flow(hass, entry, blind)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], user_input={"next_step_id": "edit"}
+    )
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_DEVICE_NAME: "Living Room Blind",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DEVICE_ENUM: DEVICE_ENUM,
+            CONF_OPEN_TIME_SECONDS: 20.0,
+            CONF_CLOSE_TIME_SECONDS: 18.0,
+            CONF_MOVE_RESEND_DELAY: 0.9,
+            CONF_STOP_RESEND_DELAY: -1.0,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_STOP_RESEND_DELAY: "invalid_resend_delay"}
 
 
 async def test_edit_rejects_a_device_id_already_used_by_another_blind(
