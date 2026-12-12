@@ -30,7 +30,7 @@ from typing import Any
 # ("is a dependency of Home Assistant itself and must not be listed in the
 # manifest of a custom integration"), since Home Assistant bundles it
 # itself from Core 2026.9 onward. That is why hacs.json's own declared
-# minimum Home Assistant version was raised to 2026.12.2 alongside this
+# minimum Home Assistant version was raised to 2026.9.0 alongside this
 # migration: on any older Core, probatio would not exist as an installed
 # package at all, and this import would fail outright.
 import probatio
