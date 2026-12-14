@@ -42,7 +42,7 @@ dev = [
 
 test = [
     "croniter~=7.0.0",
-    "watchdog~=7.1.0",
+    "watchdog~=7.1.1",
     "mock-open~=1.4.0",
     "polyfactory~=3.1.0",
     "PyYAML~=6.0.2",
@@ -59,7 +59,7 @@ lint = [
     "mypy~=2.4.0",
     "pre-commit~=4.7.0",
     "ruff~=0.17.6",
-    "types-PyYAML~=6.0.12.20261113",
+    "types-PyYAML~=6.0.12.20261122",
 ]
 
 
@@ -107,24 +107,6 @@ warn_incomplete_stub = true
 warn_redundant_casts = true
 warn_unused_configs = true
 strict = true
-
-# Home Assistant Core replaced voluptuous with its own "probatio" validation
-# engine (2026.10) and aliases the `voluptuous` import to it in sys.modules
-# at runtime, so integration code needs no changes and keeps working
-# unmodified (`import voluptuous as vol` still works; see
-# https://developers.home-assistant.io/blog/2026/09/30/probatio-validation-engine).
-# mypy does not see that runtime alias, though: it still resolves `vol.Schema`
-# to the real voluptuous.schema_builder.Schema, which Home Assistant's own
-# typed APIs (FlowHandler.async_show_form, ServiceRegistry.async_register)
-# now declare as probatio.schema.Schema - an unrelated type as far as mypy is
-# concerned, hence "incompatible type" on every vol.Schema(...) we pass in.
-# Skipping type-checking of the voluptuous module itself (treating it as Any)
-# sidesteps that false mismatch without touching any integration code; this
-# only loosens checking *inside* voluptuous calls (e.g. a misspelled
-# attribute accessed on vol would no longer be caught), not anywhere else.
-[[tool.mypy.overrides]]
-module = "voluptuous.*"
-follow_imports = "skip"
 
 # Ruff would otherwise infer its syntax-modernization target from
 # `requires-python` above - but that value is only the dev/CI toolchain
