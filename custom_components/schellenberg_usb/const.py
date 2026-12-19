@@ -309,7 +309,7 @@ POSITION_UPDATE_LOOP_TIMEOUT_SECONDS = 120.0
 # would restart it briefly in the original direction, undoing that stop
 # rather than merely repeating a no-op. This resend loop runs as a
 # detached background task, so cancel_pending_move() (see its own
-# docstring in this module) is checked immediately before each write,
+# docstring in api.py, not this module) is checked immediately before each write,
 # skipping the resend rather than letting it undo a stop requested for
 # this same device_id in the meantime - whether that stop is a brand new
 # async_stop_cover() call, or the auto-stop-at-target branch of an

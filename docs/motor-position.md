@@ -5,8 +5,9 @@ longer frame from the shorter `sl` pairing/list response `api.py` already
 parsed before this feature existed (format `sl00BEXXXXXX`), and a wholly
 different, position-less frame from the `ss` status frame this project's own
 reverse-engineered hardware (device class `1F82`) sends instead - see
-`_resolve_status_command()`'s own docstring in `api.py` for that frame and
-why its own trailing byte is not position either. Not every device sends
+`_handle_message()`'s own comment on that frame's layout in `api.py`
+(its trailing bytes have never been conclusively reverse-engineered, but
+are not position). Not every device sends
 `sl` position reports; one that never does simply never triggers this
 feature, and the existing time-based estimate stays in charge exactly as it
 always has.
@@ -25,8 +26,7 @@ trailing byte (22 characters in total).
 - Direction: `00` stopped, `01` opening, `02` closing.
 - Fixed byte: `00`.
 - Trailing byte: varies by +-1 between otherwise identical frames and stays in
-  a narrow band per motor, so it looks like a signal strength value (the same
-  conclusion reached for the unrelated `ss` frame's own trailing byte, see
+  a narrow band per motor, so it looks like a signal strength value (see
   [issue #113](https://github.com/GimpArm/schellenberg_usb/issues/113)). It is
   not a checksum and is never validated.
 
@@ -49,19 +49,28 @@ returns `None` and is dropped.
   Applying one wrongly there was observed to make some covers' own
   auto-stop-at-target logic stop early, since it would then count from a
   stale, pre-move baseline instead of the move actually in progress.
-- A report confirming the exact same resting position as the last motor
-  report already applied is skipped entirely (no second
-  `async_write_ha_state()`/diagnostics entry), since motors are observed to
-  resend their own `sl` frame for the same resting position more than once.
-  Writing state again for genuinely the same confirmation would otherwise
-  create a second, practically simultaneous dashboard/history entry for what
-  is really one physical event. The *first* confirmation after a move is
-  never skipped this way, even if it happens to match what the estimate
-  already predicted - the position *source* visibly changing from estimated
-  to confirmed is still worth recording once.
+- A report confirming the exact same resting position as the position
+  already set - whether that position came from an earlier motor report or
+  merely from the move's own time-based estimate - skips the
+  `async_write_ha_state()`/diagnostics entry entirely, since motors are
+  observed to resend their own `sl` frame for the same resting position
+  more than once, and the very first confirmation after a move otherwise
+  landed within moments of the stop's own write. Writing state again for
+  what Home Assistant would show as an unchanged position would otherwise
+  create a second, practically simultaneous dashboard/history entry for
+  what is really one physical event (originally reported as
+  [issue #115](https://github.com/GimpArm/schellenberg_usb/issues/115)).
+  The entity's own internal bookkeeping (`self._position_source_kind`,
+  `self._motor_report_time`, `self._position_confirmed_since_restart`) is
+  still updated on this path, since it is still a genuine, fresh
+  confirmation from the motor - only the Home Assistant state write and
+  the diagnostics record are skipped.
 - Frames are matched to a cover by its primary status device ID alone (no
   enum - a position report carries no channel of its own, unlike an `ss`
   status frame).
 - Lost frames just mean no confirmation for that cycle; the estimate remains.
 - Diagnostics show the status `confirmed via sl frame` for such updates, and
-  `self._position_source_kind` is `"motor report"` instead of `"estimated"`.
+  `self._position_source_kind` becomes `"motor report"` rather than whatever
+  it held before (for example `"HA command"` or `"startup default"` - never
+  literally `"estimated"`, which is the separate `status` field's own value
+  for a plain elapsed-time estimate, not `self._position_source_kind`'s).

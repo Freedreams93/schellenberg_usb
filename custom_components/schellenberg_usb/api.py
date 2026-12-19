@@ -361,10 +361,9 @@ def parse_motor_position_frame(message: str) -> tuple[int, str] | None:
     this frame's own "ss" counterpart and _resolve_status_command()
     above - a wholly different, position-less frame this never touches).
     The trailing byte varies between otherwise identical frames and is
-    not a checksum - it looks like a signal-strength value, the same
-    conclusion _resolve_status_command()'s own docstring and issue #113
-    reach for the unrelated "ss" frame's own trailing byte - so this
-    frame is validated by structure only, never by that byte's content.
+    not a checksum - it looks like a signal-strength value (see issue
+    #113) - so this frame is validated by structure only, never by that
+    byte's content.
 
     A 22-character frame that merely happens to start with "sl" and have
     a recognized device ID is not itself proof this is a genuine position

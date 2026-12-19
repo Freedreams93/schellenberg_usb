@@ -5332,9 +5332,11 @@ async def test_handle_motor_position_skips_a_redundant_identical_confirmation(
     already applied by an earlier motor report must not trigger a second
     async_write_ha_state()/history entry for what is really one physical
     event - the duplicate-dashboard-timestamp symptom this feature's own
-    CHANGELOG entry describes. Only the first confirmation after a move
-    (position_source_kind not yet "motor report") is ever recorded this
-    way; a second, identical one is a no-op.
+    CHANGELOG entry describes. See
+    test_motor_position_confirmation_matching_the_estimate_does_not_write_state
+    below for the sibling case this guard was originally missing (the
+    *first* confirmation after a move, while position_source_kind is not
+    yet "motor report") - both are no-ops now (issue #115).
     """
     api = MagicMock()
     cover = _build_cover(hass, api)
@@ -5347,17 +5349,22 @@ async def test_handle_motor_position_skips_a_redundant_identical_confirmation(
     api.record_position_update.assert_not_called()
 
 
-async def test_handle_motor_position_does_not_bump_motor_report_time_on_a_duplicate(
+async def test_handle_motor_position_still_bumps_motor_report_time_on_a_duplicate(
     hass: HomeAssistant,
 ) -> None:
-    """self._motor_report_time (exposed via extra_state_attributes) must
-    stay exactly as untouched by a skipped, redundant confirmation as
-    self._attr_current_cover_position itself is - see
+    """self._motor_report_time must still be refreshed on a skipped,
+    redundant confirmation, unlike self._attr_current_cover_position
+    (which has nothing to change to) - see
     test_handle_motor_position_skips_a_redundant_identical_confirmation
     above for the position/async_write_ha_state() side of this same
-    guard. Bumping the timestamp here even though nothing else changed
-    would reintroduce the "duplicate dashboard timestamp" regression this
-    feature's own guards exist to avoid, just one attribute over.
+    guard. A duplicate "sl" report is still a genuine, fresh report from
+    the motor at a new point in time, so the entity's own bookkeeping
+    (self._motor_report_time, self._position_source_kind,
+    self._position_confirmed_since_restart) is updated unconditionally;
+    only the state write and the diagnostics record are skipped, which is
+    what the "duplicate dashboard timestamp" regression this feature's
+    own guards exist to avoid was actually about (see issue #115 and this
+    release's own "Fixed" CHANGELOG entry for that fix).
     """
     api = MagicMock()
     cover = _build_cover(hass, api)
@@ -5367,7 +5374,9 @@ async def test_handle_motor_position_does_not_bump_motor_report_time_on_a_duplic
 
     cover._handle_motor_position(20, "00")  # same position again (100-20=80)
 
-    assert cover._motor_report_time == "2026-01-01T00:00:00"
+    assert cover._motor_report_time != "2026-01-01T00:00:00"
+    assert cover._motor_report_time is not None
+    api.record_position_update.assert_not_called()
 
 
 async def test_extra_state_attributes_reflects_the_latest_motor_report(
@@ -5421,27 +5430,46 @@ async def test_extra_state_attributes_translates_position_source(
     )
 
 
-async def test_handle_motor_position_records_the_first_confirmation_even_if_unchanged(
+async def test_motor_position_confirmation_matching_the_estimate_does_not_write_state(
     hass: HomeAssistant,
 ) -> None:
     """The time-based estimate can coincidentally already land on the
-    exact position the motor later confirms (a full-range move, say) -
-    that first confirmation is still worth recording, since the position
-    *source* visibly changes from estimated to confirmed even though the
-    number does not; see test_handle_motor_position_skips_a_redundant_
-    identical_confirmation above for the different, second-time case
-    this does not cover.
+    exact position the motor later confirms (a full-range move, say).
+
+    Regression test for issue #115: this first confirmation after a move
+    used to always be recorded/written, even when the number was
+    unchanged from the estimate, because self._position_source_kind was
+    not yet "motor report" at that point - the duplicate-confirmation
+    guard above only caught a *second* identical confirmation, not this
+    first one. That meant a redundant, practically simultaneous second
+    state write for what the entity already showed, exactly the
+    "even when the reported position doesn't actually change" complaint
+    issue #115 raised. Fixed so this case is skipped the same way a
+    second identical confirmation already was; see
+    test_handle_motor_position_skips_a_redundant_identical_confirmation
+    above for that sibling case, and this release's own "Fixed" CHANGELOG
+    entry.
+
+    The entity's own bookkeeping must still be updated even though
+    nothing is written to Home Assistant for it - self._position_source_
+    kind and self._position_confirmed_since_restart in particular are
+    read directly by later code (for example whether the next
+    async_open_cover()/async_close_cover() needs a full-travel resync),
+    not only through Home Assistant's own state.
     """
     api = MagicMock()
     cover = _build_cover(hass, api)
     cover._stop_position_tracking = MagicMock()  # type: ignore[method-assign]
     cover._attr_current_cover_position = 80
     cover._position_source_kind = "estimated"
+    cover._position_confirmed_since_restart = False
 
     cover._handle_motor_position(20, "00")
 
     assert cover._position_source_kind == "motor report"
-    api.record_position_update.assert_called_once()
+    assert cover._position_confirmed_since_restart is True
+    assert cover._motor_report_time is not None
+    api.record_position_update.assert_not_called()
 
 
 async def test_handle_calibration_completed_ignores_a_different_device(

@@ -505,12 +505,12 @@ class SchellenbergCover(CoverEntity, RestoreEntity):
         # extra_state_attributes for dashboards/automations, separate from
         # self._position_source_kind's own richer, multi-valued history
         # (which also covers calibration, manual sync, restored state,
-        # etc.) used by diagnostics.py and the Developer Tools page. Only
-        # ever set on a genuine, guard-passing update, never on a report
-        # _handle_motor_position() ignores or treats as a redundant
-        # duplicate - see that method's own docstring for why updating it
-        # unconditionally would reintroduce the very "duplicate dashboard
-        # timestamp" regression this feature was built to avoid.
+        # etc.) used by diagnostics.py and the Developer Tools page. Set
+        # on every report _handle_motor_position() treats as a genuine
+        # fresh confirmation, even one whose position is unchanged and so
+        # skips its own async_write_ha_state() - but never on a report it
+        # ignores outright (still moving, or a stray resend arriving
+        # mid-move) - see that method's own docstring.
         self._motor_report_time: str | None = None
         # This blind's last REALLY confirmed direction ("opening"/
         # "closing"), set only by _apply_decoded_event()'s STARTED_MOVING
@@ -593,9 +593,10 @@ class SchellenbergCover(CoverEntity, RestoreEntity):
 
         self._motor_report_time is the wall-clock time of the last motor
         position report actually applied (None if none yet this session)
-        - see _handle_motor_position()'s own docstring for why it is only
-        ever updated on that method's genuine-update path, never on a
-        report it ignores or treats as a duplicate.
+        - see _handle_motor_position()'s own docstring for why it is
+        updated on every report that method treats as a genuine
+        confirmation, duplicate position included, but never on a report
+        it ignores outright (still moving, or mid-move).
         """
         return {
             "position_source": _translate_phrase(self.hass, self._position_source_kind),
@@ -975,30 +976,35 @@ class SchellenbergCover(CoverEntity, RestoreEntity):
         the move actually in progress - see this feature's own CHANGELOG
         entry for both this and the next guard below.
 
-        A report whose position exactly matches the last one already
-        applied from a motor report (not merely the last estimate) is
-        skipped entirely rather than triggering a second
-        async_write_ha_state() - motors are observed to resend their own
-        "sl" frame for the same resting position more than once (same
+        A report whose position exactly matches the position already set -
+        whether that position came from a prior motor report or merely
+        from the move's own time-based estimate - still updates this
+        entity's own bookkeeping below (self._position_source_kind,
+        self._motor_report_time, self._position_confirmed_since_restart,
+        ...), but is never forwarded to _record_position_update() or
+        self.async_write_ha_state(). Motors are observed to resend their
+        own "sl" frame for the same resting position more than once (same
         general pattern as this protocol's documented command resends),
-        and writing state again for genuinely the same confirmation
-        creates a second, practically simultaneous dashboard/history
-        entry for what is really one physical event. The first
-        confirmation after a move is never skipped this way: at that
-        point self._position_source_kind is still whatever the move
-        itself set it to (never "motor report" yet), so the position
-        source visibly changing from estimated to confirmed is still
-        recorded, even on the rare move that already estimated the exact
-        right resting position.
+        and the very first confirmation after a move lands within moments
+        of the stop-triggered write already made for that same position -
+        either way, writing state again for what Home Assistant would
+        show as an unchanged position only clutters the entity's
+        history/logbook with a second, practically simultaneous entry for
+        one physical event (see GitHub issue #115). The bookkeeping is
+        still applied on this skipped path, unconditionally, because
+        other code reads self._position_confirmed_since_restart and
+        self._position_source_kind directly, not through Home Assistant's
+        own state - it must see the confirmed state the moment it
+        becomes true, not only once some later, unrelated write happens
+        to carry it along.
 
         self._motor_report_time (exposed via extra_state_attributes,
-        alongside self._position_source_kind) is likewise only ever
-        touched on this same genuine-update path, never on a report this
-        method ignores or treats as a redundant duplicate - updating it
-        unconditionally would bump the entity's visible state on every
-        resend even when nothing else about the position changed,
-        reintroducing the same duplicate-timestamp problem this method's
-        other guards above already exist to avoid.
+        alongside self._position_source_kind) is likewise touched on
+        every report this method actually applies - including the
+        position-unchanged case above, since that is still a genuine
+        fresh confirmation from the motor - but never on a report the two
+        guards above ignore outright (still moving, or a stray resend
+        arriving mid-move).
         """
         if direction != "00":
             return
@@ -1010,11 +1016,7 @@ class SchellenbergCover(CoverEntity, RestoreEntity):
             return
         new_position = 100 - max(0, min(100, int(motor_position)))
         previous_position = self._attr_current_cover_position
-        if (
-            previous_position == new_position
-            and self._position_source_kind == "motor report"
-        ):
-            return
+        position_unchanged = previous_position == new_position
         self._stop_position_tracking()
         self._attr_current_cover_position = new_position
         self._attr_is_closed = new_position == 0
@@ -1029,6 +1031,8 @@ class SchellenbergCover(CoverEntity, RestoreEntity):
         self._position_confirmed_since_restart = True
         self._full_travel_resync_direction = None
         self._motor_report_time = dt_util.now().isoformat(timespec="seconds")
+        if position_unchanged:
+            return
         self._record_position_update(
             source=self._position_update_source,
             direction="idle",
